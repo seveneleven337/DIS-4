@@ -380,6 +380,18 @@ class PostgreSQLRepository:
                 f"Order '{record.order.order_id}' already exists."
             )
 
+        existing_transaction = await self.session.scalar(
+            select(TransactionDB.transaction_id).where(
+                TransactionDB.transaction_id
+                == record.transaction.transaction_id
+            )
+        )
+
+        if existing_transaction is not None:
+            raise ValueError(
+                f"Transaction '{record.transaction.transaction_id}' already exists."
+            )
+
         await self._insert_entity_if_missing(
             CustomerDB,
             record.customer.model_dump(),

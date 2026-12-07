@@ -2,9 +2,11 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.mongodb.database import database
+from app.adapters.postgresql.models.record_location import RecordLocationDB
 from app.api.dependencies import get_postgresql_session
 from app.schemas.filters import RecordFilters
 from app.schemas.record import (
@@ -145,6 +147,37 @@ async def get_records(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+
+
+@router.get(
+    "/statistics",
+)
+async def get_record_statistics(
+    session: AsyncSession = Depends(get_postgresql_session),
+):
+    total_result = await session.execute(select(func.count()).select_from(RecordLocationDB))
+    postgres_result = await session.execute(
+        select(func.count()).select_from(RecordLocationDB).where(
+            RecordLocationDB.storage_location.in_(("POSTGRESQL", "BOTH"))
+        )
+    )
+    mongo_result = await session.execute(
+        select(func.count()).select_from(RecordLocationDB).where(
+            RecordLocationDB.storage_location.in_(("MONGODB", "BOTH"))
+        )
+    )
+    both_result = await session.execute(
+        select(func.count()).select_from(RecordLocationDB).where(
+            RecordLocationDB.storage_location == "BOTH"
+        )
+    )
+
+    return {
+        "total": total_result.scalar_one(),
+        "postgres": postgres_result.scalar_one(),
+        "mongo": mongo_result.scalar_one(),
+        "both": both_result.scalar_one(),
+    }
 
 
 @router.get(

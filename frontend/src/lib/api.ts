@@ -7,19 +7,45 @@ import {
 
 const API_URL = "/api/records";
 
+export interface ApiValidationDetail {
+  msg?: string;
+  loc?: (string | number)[];
+}
+
 interface ApiError {
-  detail?: string | Array<{ msg?: string; loc?: (string | number)[] }>;
+  detail?: string | ApiValidationDetail[];
+}
+
+export class ApiValidationError extends Error {
+  details: ApiValidationDetail[];
+
+  constructor(message: string, details: ApiValidationDetail[] = []) {
+    super(message);
+    this.name = "ApiValidationError";
+    this.details = details;
+  }
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const error: ApiError = await response.json().catch(() => ({}));
 
-    const message = Array.isArray(error.detail)
-      ? error.detail.map((item) => item.msg ?? "Validation error").join("; ")
-      : error.detail ?? `Request failed (${response.status})`;
+    if (Array.isArray(error.detail)) {
+      const message = error.detail
+        .map((item) => {
+          const location = item.loc
+            ?.filter((part) => part !== "body")
+            .join(".");
+          return location
+            ? `${location}: ${item.msg ?? "Validation error"}`
+            : item.msg ?? "Validation error";
+        })
+        .join("; ");
 
-    throw new Error(message);
+      throw new ApiValidationError(message, error.detail);
+    }
+
+    throw new Error(error.detail ?? `Request failed (${response.status})`);
   }
 
   if (response.status === 204) {
@@ -29,14 +55,32 @@ async function handleResponse<T>(response: Response): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export interface RecordStatistics {
+  total: number;
+  postgres: number;
+  mongo: number;
+  both: number;
+}
+
+export async function getRecordStatistics(): Promise<RecordStatistics> {
+  const response = await fetch("/api/records/statistics", {
+    method: "GET",
+    cache: "no-store",
+  });
+
+  return handleResponse<RecordStatistics>(response);
+}
+
 export async function getRecords(
   source: RecordSource = "ALL",
   search = "",
+  limit = 500,
+  offset = 0,
 ): Promise<RecordResponse[]> {
   const params = new URLSearchParams({
     source,
-    limit: "500",
-    offset: "0",
+    limit: String(limit),
+    offset: String(offset),
   });
 
   const response = await fetch(`${API_URL}?${params.toString()}`, {

@@ -443,6 +443,24 @@ class MongoDBRepository:
 
         document = to_mongodb_document(record)
 
+        existing_order = await self.collection.find_one(
+            {"_id": record.order.order_id},
+            projection={"_id": 1},
+        )
+        if existing_order is not None:
+            raise ValueError(
+                f"Order '{record.order.order_id}' already exists"
+            )
+
+        existing_transaction = await self.collection.find_one(
+            {"transaction.transaction_id": record.transaction.transaction_id},
+            projection={"_id": 1},
+        )
+        if existing_transaction is not None:
+            raise ValueError(
+                f"Transaction '{record.transaction.transaction_id}' already exists"
+            )
+
         if operation_id is not None:
             document["_operation_id"] = operation_id
 

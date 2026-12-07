@@ -24,6 +24,7 @@ import {
   RecordResponse,
   StorageLocation,
 } from "@/types/record";
+import { ApiValidationError } from "@/lib/api";
 
 interface Props {
   open: boolean;
@@ -312,6 +313,23 @@ function recordToData(record: RecordResponse): RecordData {
   };
 }
 
+function readableValidationError(message: string): string {
+  const patterns: [RegExp, string][] = [
+    [/at least 1 character/i, "This field cannot be empty."],
+    [/greater than 0/i, "This value must be greater than 0."],
+    [/greater than or equal to 0/i, "This value cannot be negative."],
+    [/less than or equal to 100/i, "This value cannot be greater than 100."],
+    [/greater than or equal to 1/i, "This value must be at least 1."],
+    [/less than or equal to 5/i, "This value cannot be greater than 5."],
+  ];
+
+  for (const [pattern, readable] of patterns) {
+    if (pattern.test(message)) return readable;
+  }
+
+  return "Please check this value and try again.";
+}
+
 export default function RecordFormDialog({
   open,
   record,
@@ -323,6 +341,7 @@ export default function RecordFormDialog({
     useState<StorageLocation>("POSTGRESQL");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!open) return;
@@ -330,9 +349,26 @@ export default function RecordFormDialog({
     setForm(record ? recordToData(record) : emptyRecord());
     setStorageLocation(record?.storage_location ?? "POSTGRESQL");
     setError("");
+    setFieldErrors({});
   }, [open, record]);
 
   function updateField(path: string, rawValue: string, type = "text") {
+    setFieldErrors((previous) => {
+      const next = { ...previous };
+      delete next[path];
+      return next;
+    });
+
+    if (type === "number") {
+      if (rawValue !== "" && !/^[-+]?(\d+([.]\d*)?|[.]\d*)$/.test(rawValue)) {
+        setFieldErrors((previous) => ({
+          ...previous,
+          [path]: "Enter a valid number.",
+        }));
+        return;
+      }
+    }
+
     let value: unknown = rawValue;
 
     if (type === "number") {
@@ -429,28 +465,77 @@ export default function RecordFormDialog({
         product_id: form.product.product_id,
       },
       return_record: form.return_record
-        ? {
-            ...form.return_record,
-            order_id: form.order.order_id,
-          }
+        ? { ...form.return_record, order_id: form.order.order_id }
         : null,
     };
 
-    if (!normalized.order.order_id.trim()) {
-      setError("Order ID is required.");
-      return;
+    const nextErrors: Record<string, string> = {};
+
+    for (const section of fields) {
+      for (const field of section.items) {
+        if (
+          (field.path.startsWith("promotion.") && !normalized.promotion) ||
+          (field.path.startsWith("return_record.") && !normalized.return_record)
+        ) {
+          continue;
+        }
+
+        const value = readPath(normalized, field.path);
+
+        if (!field.nullable) {
+          if (
+            value === null ||
+            value === undefined ||
+            (typeof value === "string" && value.trim() === "")
+          ) {
+            nextErrors[field.path] = `${field.label} is required.`;
+            continue;
+          }
+        }
+
+        if (field.type === "number" && value !== null && value !== undefined) {
+          const number = Number(value);
+          if (!Number.isFinite(number)) {
+            nextErrors[field.path] = "Enter a valid number.";
+          } else if (
+            [
+              "sales_representative.sales_representative_id",
+              "order.sales_representative_id",
+              "transaction.quantity",
+            ].includes(field.path) && number <= 0
+          ) {
+            nextErrors[field.path] = "This value must be greater than 0.";
+          } else if (
+            [
+              "transaction.customer_age",
+              "order.delivery_days",
+              "transaction.unit_price",
+              "transaction.sales_amount",
+              "transaction.cost_amount",
+              "transaction.inventory_level",
+            ].includes(field.path) && number < 0
+          ) {
+            nextErrors[field.path] = "This value cannot be negative.";
+          } else if (
+            field.path === "transaction.discount_percentage" &&
+            (number < 0 || number > 100)
+          ) {
+            nextErrors[field.path] = "Discount must be between 0 and 100.";
+          } else if (
+            field.path === "order.customer_rating" &&
+            (number < 1 || number > 5)
+          ) {
+            nextErrors[field.path] = "Customer rating must be between 1 and 5.";
+          }
+        }
+      }
     }
 
-    if (!normalized.transaction.transaction_id.trim()) {
-      setError("Transaction ID is required.");
-      return;
-    }
+    setFieldErrors(nextErrors);
 
-    if (
-      normalized.promotion &&
-      !normalized.promotion.promotion_code.trim()
-    ) {
-      setError("Promotion code cannot be empty. Disable the promotion instead.");
+    if (Object.keys(nextErrors).length > 0) {
+      const firstPath = Object.keys(nextErrors)[0];
+      setError(`${nextErrors[firstPath]} Please correct the highlighted field.`);
       return;
     }
 
@@ -467,9 +552,55 @@ export default function RecordFormDialog({
 
       onClose();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not save the record.",
-      );
+      if (err instanceof ApiValidationError) {
+        const nextErrors: Record<string, string> = {};
+
+        for (const detail of err.details) {
+          const location = detail.loc
+            ?.filter((part) => part !== "body")
+            .join(".");
+
+          if (!location) continue;
+
+          const field = fields
+            .flatMap((section) => section.items)
+            .find((item) => item.path === location);
+
+          if (field) {
+            nextErrors[field.path] = readableValidationError(detail.msg ?? "Invalid value.");
+          }
+        }
+
+        setFieldErrors((previous) => ({ ...previous, ...nextErrors }));
+
+        if (Object.keys(nextErrors).length > 0) {
+          const firstPath = Object.keys(nextErrors)[0];
+          const field = fields
+            .flatMap((section) => section.items)
+            .find((item) => item.path === firstPath);
+          setError(`${field?.label ?? "Field"}: ${nextErrors[firstPath]}`);
+        } else {
+          setError(readableValidationError(err.message));
+        }
+      } else {
+        const message =
+          err instanceof Error ? err.message : "Could not save the record.";
+
+        if (/order '.+' already exists/i.test(message)) {
+          setFieldErrors({
+            "order.order_id": "This Order ID is already in use.",
+            "transaction.order_id": "This Order ID is already in use.",
+          });
+          setError("This Order ID is already in use. Choose a unique Order ID.");
+        } else if (/transaction '.+' already exists/i.test(message)) {
+          setFieldErrors({
+            "transaction.transaction_id": "This Transaction ID is already in use.",
+          });
+          setError("This Transaction ID is already in use. Choose a unique Transaction ID.");
+        } else {
+          setError(readableValidationError(message));
+        }
+      }
     } finally {
       setSaving(false);
     }
@@ -519,12 +650,7 @@ export default function RecordFormDialog({
               Storage location and entity identifiers cannot be changed
               when editing a record.
             </Alert>
-          ) : (
-            <Alert severity="info">
-              Related identifiers are synchronized automatically when their
-              corresponding order fields are changed.
-            </Alert>
-          )}
+          ) : null}
 
           {fields.map((section) => (
             <Box key={section.title}>
@@ -629,20 +755,45 @@ export default function RecordFormDialog({
                             field.type,
                           )
                         }
+                        error={Boolean(fieldErrors[field.path])}
                         slotProps={{
                           htmlInput: {
-                            step:
+                            step: field.type === "number" ? "any" : undefined,
+                            inputMode: field.type === "number" ? "decimal" : undefined,
+                            pattern:
                               field.type === "number"
-                                ? "any"
+                                ? "[-+]?[0-9]*[.]?[0-9]*"
                                 : undefined,
+                            min:
+                              field.type === "number"
+                                ? (field.path === "transaction.discount_percentage"
+                                    ? 0
+                                    : field.path === "order.customer_rating"
+                                      ? 1
+                                      : [
+                                          "transaction.quantity",
+                                          "sales_representative.sales_representative_id",
+                                          "order.sales_representative_id",
+                                        ].includes(field.path)
+                                        ? 1
+                                        : 0)
+                                : undefined,
+                            max:
+                              field.path === "transaction.discount_percentage"
+                                ? 100
+                                : field.path === "order.customer_rating"
+                                  ? 5
+                                  : undefined,
                           },
                         }}
                         helperText={
-                          immutable
-                            ? "Immutable identifier"
-                            : field.nullable
-                              ? "Optional"
-                              : undefined
+                          fieldErrors[field.path] ?? (
+                            immutable
+                              ? "Immutable identifier"
+                              : field.nullable
+                                ? "Optional"
+                                : undefined
+                          )
                         }
                       />
                     </Grid>

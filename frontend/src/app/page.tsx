@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Box,
@@ -21,6 +21,7 @@ import {
   Select,
   Snackbar,
   Stack,
+  TablePagination,
   TextField,
   Typography,
 } from "@mui/material";
@@ -36,6 +37,7 @@ import RecordFormDialog from "@/components/RecordFormDialog";
 import {
   createRecord,
   deleteRecord,
+  getRecordStatistics,
   getRecords,
   updateRecord,
 } from "@/lib/api";
@@ -53,6 +55,13 @@ export default function Home() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [page, setPage] = useState(0);
+  const [statistics, setStatistics] = useState({
+    total: 0,
+    postgres: 0,
+    mongo: 0,
+    both: 0,
+  });
 
   const [selectedRecord, setSelectedRecord] =
     useState<RecordResponse | null>(null);
@@ -74,7 +83,7 @@ export default function Home() {
     setError("");
 
     try {
-      const data = await getRecords(source, search);
+      const data = await getRecords(source, search, 500, page * 500);
       setRecords(data);
     } catch (err) {
       const message =
@@ -85,7 +94,15 @@ export default function Home() {
     } finally {
       setLoading(false);
     }
-  }, [source, search]);
+  }, [source, search, page]);
+
+  const loadStatistics = useCallback(async () => {
+    try {
+      setStatistics(await getRecordStatistics());
+    } catch {
+      // The table can continue loading if statistics are temporarily unavailable.
+    }
+  }, []);
 
   useEffect(() => {
     const timeout = window.setTimeout(() => {
@@ -95,25 +112,9 @@ export default function Home() {
     return () => window.clearTimeout(timeout);
   }, [loadRecords]);
 
-  const statistics = useMemo(
-    () => ({
-      total: records.length,
-      postgres: records.filter(
-        (record) =>
-          record.storage_location === "POSTGRESQL" ||
-          record.storage_location === "BOTH",
-      ).length,
-      mongo: records.filter(
-        (record) =>
-          record.storage_location === "MONGODB" ||
-          record.storage_location === "BOTH",
-      ).length,
-      both: records.filter(
-        (record) => record.storage_location === "BOTH",
-      ).length,
-    }),
-    [records],
-  );
+  useEffect(() => {
+    void loadStatistics();
+  }, [loadStatistics]);
 
   function openCreateDialog() {
     setEditingRecord(null);
@@ -160,7 +161,7 @@ export default function Home() {
 
     setFormOpen(false);
     setEditingRecord(null);
-    await loadRecords();
+    await Promise.all([loadRecords(), loadStatistics()]);
   }
 
   async function handleDelete() {
@@ -179,6 +180,7 @@ export default function Home() {
       });
 
       await loadRecords();
+      await loadStatistics();
     } catch (err) {
       setNotification({
         message:
@@ -190,7 +192,7 @@ export default function Home() {
 
   const statCards = [
     {
-      label: "Visible records",
+      label: "Total records",
       value: statistics.total,
       color: "primary.main",
     },
@@ -294,7 +296,10 @@ export default function Home() {
               size="small"
               placeholder="Search records..."
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                setPage(0);
+                setSearch(event.target.value);
+              }}
               slotProps={{
                 input: {
                   startAdornment: (
@@ -314,9 +319,10 @@ export default function Home() {
                 labelId="source-filter-label"
                 label="Database"
                 value={source}
-                onChange={(event) =>
-                  setSource(event.target.value as RecordSource)
-                }
+                onChange={(event) => {
+                  setPage(0);
+                  setSource(event.target.value as RecordSource);
+                }}
               >
                 <MenuItem value="ALL">All databases</MenuItem>
                 <MenuItem value="POSTGRESQL">PostgreSQL</MenuItem>
@@ -368,6 +374,24 @@ export default function Home() {
             label={`Source: ${source}`}
           />
         </Stack>
+
+        <Paper sx={{ mt: 2 }}>
+          <TablePagination
+            component="div"
+            count={
+              source === "POSTGRESQL"
+                ? statistics.postgres
+                : source === "MONGODB"
+                  ? statistics.mongo
+                  : statistics.total
+            }
+            page={page}
+            onPageChange={(_, newPage) => setPage(newPage)}
+            rowsPerPage={500}
+            rowsPerPageOptions={[500]}
+            onRowsPerPageChange={() => undefined}
+          />
+        </Paper>
       </Container>
 
       <RecordDetailsDialog

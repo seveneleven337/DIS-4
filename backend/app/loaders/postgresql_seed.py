@@ -13,7 +13,7 @@ from app.adapters.postgresql.models import (
     StoreDB,
     TransactionDB,
 )
-from app.loaders.seed_data import SeedRecord, build_seed_records
+from app.loaders.seed_data import SeedRecord, build_real_seed_records
 
 
 def _unique_models(
@@ -43,19 +43,23 @@ async def _insert_if_missing(
     if not values:
         return
 
-    statement = (
-        pg_insert(model)
-        .values(values)
-        .on_conflict_do_nothing()
-    )
-
-    await session.execute(statement)
+    # asyncpg has a 32,767 query-parameter limit. Chunk inserts for
+    # the 18k-row CSV so every seed row can be loaded safely.
+    chunk_size = 500
+    for start in range(0, len(values), chunk_size):
+        chunk = values[start:start + chunk_size]
+        statement = (
+            pg_insert(model)
+            .values(chunk)
+            .on_conflict_do_nothing()
+        )
+        await session.execute(statement)
 
 
 async def seed_postgresql() -> None:
     records = [
         record
-        for record in build_seed_records()
+        for record in build_real_seed_records()
         if record.storage_location in ("POSTGRESQL", "BOTH")
     ]
 
@@ -82,7 +86,7 @@ async def seed_postgresql() -> None:
             "storage_location": record.storage_location,
             "version": 1,
         }
-        for record in build_seed_records()
+        for record in build_real_seed_records()
     ]
 
     async with async_session_factory() as session:

@@ -5,13 +5,13 @@ from app.adapters.mongodb.database import database
 from app.adapters.postgresql.database import async_session_factory
 from app.adapters.postgresql.models.record_location import RecordLocationDB
 from app.adapters.mongodb.mapper import to_mongodb_document
-from app.loaders.seed_data import build_seed_records
+from app.loaders.seed_data import build_real_seed_records
 
 
 async def seed_mongodb_records() -> int:
     records = [
         record
-        for record in build_seed_records()
+        for record in build_real_seed_records()
         if record.storage_location in ("MONGODB", "BOTH")
     ]
 
